@@ -1,0 +1,62 @@
+name: publish
+# "Sealed in a public release"
+# 「[Opus 5.5] QNTX-Provenance's build pushes each tree it builds here, sealed for the machines that」
+# 「[Opus 5.5] serve it, as the one commit of the branch incoming: main's for built-main, a pull」
+# 「[Opus 5.5] request's for built-pull-<number>, as the file release names it. It is put there as」
+# 「[Opus 5.5] mycelia asks for it (Ground-Institute/mycelia stands.d, seal.d): the tree, then head」
+# 「[Opus 5.5] naming its commit; the newest twenty trees of a release are kept. A pull request that」
+# 「[Opus 5.5] closed is pushed as the file closed, and its release goes, so mycelia, finding no」
+# 「[Opus 5.5] head there, follows main again.」
+# "make sure Mycelia follows the stacks again, but via Mycelia itelf"
+# 「[Opus 5.5] A -stack branch's are put on built-<branch>, as main's are on built-main, and」
+# 「[Opus 5.5] do not close.」
+on:
+  push:
+    branches: [incoming]
+permissions:
+  contents: write
+concurrency:
+  group: publish
+  cancel-in-progress: false
+jobs:
+  built:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          release=built-main
+          [ -f release ] && release=$(tr -d '[:space:]' < release)
+          case "$release" in
+            built-main) ;;
+            built-pull-[1-9]*) [ -z "$(printf '%s' "${release#built-pull-}" | tr -d 0-9)" ] || { echo "publish: $release is no release"; exit 1; } ;;
+            built-?*-stack) [ -z "$(printf '%s' "${release#built-}" | tr -d 'a-z0-9-')" ] || { echo "publish: $release is no release"; exit 1; } ;;
+            *) echo "publish: $release is no release"; exit 1 ;;
+          esac
+          if [ -f closed ]; then
+            case "$release" in built-pull-*) ;; *) echo "publish: $release does not close"; exit 1 ;; esac
+            gh release delete "$release" --yes --cleanup-tag 2>/dev/null || true
+            echo "publish: $release closed, and is gone"
+            exit 0
+          fi
+          commit=$(tr -d '[:space:]' < head)
+          set -- ./*-"$commit".tar.gz.sealed
+          [ -f "$1" ] || { echo "publish: no tree of $commit"; exit 1; }
+          for tree; do
+            [ "$(head -c 16 "$tree")" = "mycelia sealed 1" ] || { echo "publish: $tree is not a sealed tree"; exit 1; }
+          done
+          gh release view "$release" >/dev/null 2>&1 \
+            || gh release create "$release" --title "$release" --notes "Trees sealed for the machines that serve the project; head names the commit that stands." \
+            || gh release view "$release" >/dev/null
+          # 「[Opus 5.5] Each tree of the commit, one a kind of machine, before head names it.」
+          gh release upload "$release" --clobber "$@"
+          gh release upload "$release" --clobber head
+          gh release view "$release" --json assets \
+            --jq '[.assets[] | select(.name | endswith(".sealed"))] | sort_by(.createdAt) | reverse | .[20:][] | .name' \
+            | while read -r old; do gh release delete-asset "$release" "$old" --yes; done
+          echo "publish: $* on $release, head $commit"
